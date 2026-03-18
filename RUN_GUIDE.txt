@@ -1,0 +1,70 @@
+1. 准备工作
+-----------
+确保目录结构包含：
+- data/: 存放 .pkl 数据集（如 worldtrace_train.pkl, worldtrace_test.pkl）
+- models/: 存放预训练的 Unitraj 模型（如 unitraj_model.pt）
+- 代码文件：evaluate_gpt.py, generate_context.py, train_flow_quick.py, quick_comparison.py 等
+
+2. 完整运行步骤   跳过第一步！！！！
+---------------
+
+### 第一步：生成基础训练数据 (Stage 1 Output)
+使用预训练的 Unitraj 模型对训练集进行推理，保存“粗糙预测”和“真值”。
+
+python evaluate_gpt.py \
+    --task completion \
+    --model_path ./models/unitraj_model.pt \
+    --test_data ./data/worldtrace_train.pkl \
+    --mask_ratio 0.5 \
+    --batch_size 64 \
+    --gpu 0 \
+    --toy_dump_dir ./toy_dump \
+    --toy_dump_split train \
+    --skip_metrics
+
+* 输出: toy_dump/train_shard00000.pt, ...
+
+### 第二步：生成上下文数据 (Context Generation)
+【关键新增步骤】提取 Unitraj 的 Encoder 高维特征（地图/历史信息），供第二阶段模型使用。
+
+python generate_context.py \
+    --model_path ./models/unitraj_model.pt \
+    --test_data ./data/worldtrace_train.pkl \
+    --dump_dir ./toy_dump \
+    --split train \
+    --batch_size 64 \
+    --mask_ratio 0.5 \
+    --gpu 0
+
+* 输出: toy_dump/train_shard00000_context.pt, ...
+
+### 第三步：训练 Flow Matching 精修模型 (Stage 2 Training)
+训练 Flow 模型，学习从“粗糙轨迹”到“真值”的速度场。会自动加载对应的 context 文件。
+
+python train_flow_quick.py \
+    --data_path ./toy_dump \
+    --output_ckpt ./models/flow_refiner.pt \
+    --device cuda:0 \
+    --steps 10000 \
+    --batch_size 256 \
+    --lr 1e-4 \
+    --hidden_size 256 \
+    --depth 6
+
+* 输出: ./models/flow_refiner.pt
+
+### 第四步：评估与对比 (Evaluation)
+在测试集上运行完整的两阶段管道，对比效果。
+
+python quick_comparison.py \
+    --unitraj_path ./models/unitraj_model.pt \
+    --test_data ./data/worldtrace_test.pkl \
+    --flow_ckpt ./models/flow_refiner.pt \
+    --batch_size 32 \
+    --mask_ratio 0.5 \
+    --flow_steps 10 \
+    --gpu 0 \
+    --output_dir ./results_comparison
+
+* 输出: 终端显示 MAE/RMSE 对比，详细结果保存在 results_comparison/
+
